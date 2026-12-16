@@ -1,0 +1,12 @@
+{
+  "appId": "com.yourcompany.clearday",
+  "appName": "Clearday",
+  "webDir": "www",
+  "backgroundColor": "#ffffff",
+  "ios": { "contentInset": "never", "scheme": "Clearday" },
+  "android": { "allowMixedContent": false },
+  "plugins": {
+    "LocalNotifications": { "iconColor": "#2a7ef5" },
+    "Keyboard": { "resize": "native" }
+  }
+}
