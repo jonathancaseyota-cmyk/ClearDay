@@ -1,0 +1,8 @@
+{
+  "name": "clearday-cloudkit-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Clearday's iCloud sync: a Capacitor plugin around CloudKit's CKSyncEngine.",
+  "files": ["ios/Sources", "Package.swift"],
+  "capacitor": { "ios": { "src": "ios" } }
+}

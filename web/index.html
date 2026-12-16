@@ -388,7 +388,7 @@ const SI={
 
 /* ---------- native app layer (Capacitor). Inert in a browser or on claude.ai ---------- */
 const CAP=window.Capacitor,NATIVE=!!(CAP&&CAP.isNativePlatform&&CAP.isNativePlatform());
-const NP=n=>NATIVE&&CAP.Plugins?CAP.Plugins[n]:null;
+const NP=n=>{if(!NATIVE)return null;const P=CAP.Plugins||{};if(P[n])return P[n];try{if(CAP.registerPlugin&&(!CAP.isPluginAvailable||CAP.isPluginAvailable(n)))return CAP.registerPlugin(n)}catch(e){}return null};
 if(NATIVE){document.documentElement.classList.add('native');const vp=document.querySelector('meta[name=viewport]');if(vp)vp.content='width=device-width, initial-scale=1, viewport-fit=cover'}
 function haptic(kind){const H=NP('Haptics');if(!H)return;try{kind==='success'?H.notification({type:'SUCCESS'}):H.impact({style:kind==='heavy'?'MEDIUM':'LIGHT'})}catch(e){}}
 const notifId=id=>{let h=0;for(const c of String(id))h=(h*31+c.charCodeAt(0))|0;return Math.abs(h)%2000000000+1};
@@ -406,6 +406,33 @@ if(NATIVE){const LN=NP('LocalNotifications');if(LN&&LN.addListener)LN.addListene
 async function nativeLoad(){const P=NP('Preferences');if(!P)return false;try{const r=await P.get({key:'clearday.data'});if(r&&r.value){for(const o of JSON.parse(r.value))items.set(o.id,o)}else{try{for(const o of JSON.parse(localStorage.getItem('clearday.data')||'[]'))items.set(o.id,o)}catch(e){}}return true}catch(e){return false}}
 let nsT=null;function nativeSave(){const P=NP('Preferences');if(!P)return false;clearTimeout(nsT);nsT=setTimeout(()=>{P.set({key:'clearday.data',value:JSON.stringify([...items.values()])}).catch(()=>{})},300);return true}
 
+/* ---------- iCloud sync (native CloudKitSync plugin; iPhone, iPad, Mac) ---------- */
+let ckReady=false,ckSubs=false,ckT=null,ckQ={s:new Map(),d:new Set()},ckState={state:'off',message:''};
+const CK=()=>NATIVE&&S().syncProvider==='icloud'?NP('CloudKitSync'):null;
+function ckQueue(o,delId){if(!ckReady)return;if(delId){ckQ.s.delete(delId);ckQ.d.add(delId)}else{ckQ.d.delete(o.id);ckQ.s.set(o.id,o)}clearTimeout(ckT);ckT=setTimeout(ckFlush,500)}
+async function ckFlush(){const P=CK();if(!P||!ckReady)return;const sv=[...ckQ.s.values()],dl=[...ckQ.d];ckQ={s:new Map(),d:new Set()};
+ try{if(sv.length)await P.save({items:sv.map(o=>({id:o.id,json:JSON.stringify(o),mod:o.mod||0}))});if(dl.length)await P.remove({ids:dl})}catch(e){setCk('error','Couldn’t hand changes to iCloud. They’ll go with the next sync.');for(const o of sv)ckQ.s.set(o.id,o);for(const id of dl)ckQ.d.add(id)}}
+function ckApply(ev){let n=0;
+ for(const u of (ev&&ev.upserts)||[]){let o;try{o=JSON.parse(u.json)}catch(e){continue}
+  if(!o||typeof o!=='object'||typeof o.id!=='string'||!['task','project','section','settings'].includes(o.kind))continue;
+  if(o.kind==='settings')o={...o,syncProvider:S().syncProvider};
+  const l=items.get(o.id);if(!l||(l.mod||0)<=(o.mod||0)){items.set(o.id,o);n++}}
+ for(const id of (ev&&ev.deletions)||[]){if(typeof id==='string'&&items.delete(id))n++}
+ if(n){saveLocal();applyLook();remoteRender();reconcileNotifications()}}
+function setCk(state,message){ckState={state,message:message||''};if(CK())syncText(state==='idle'?'Synced with iCloud':state==='syncing'?'Syncing with iCloud…':state==='available'?'iCloud connected':ckState.message||'iCloud unavailable',state==='idle'||state==='available');const d=$('#dlg');if(d&&d.open)fillSettings()}
+async function startCloud(){const P=CK();if(!P)return;
+ if(!ckSubs){ckSubs=true;P.addListener('changes',ckApply);P.addListener('status',e=>setCk(e.state,e.message));P.addListener('zoneDeleted',()=>{try{localStorage.removeItem('clearday.icloudSeeded')}catch(x){}})}
+ setCk('syncing','Connecting to iCloud…');
+ try{const r=await P.start();if(!r||r.state!=='available'){ckReady=false;setCk(r?r.state:'error',r?r.message:'');return}
+  ckReady=true;setCk('available',r.message);
+  let seeded=false;try{seeded=localStorage.getItem('clearday.icloudSeeded')==='1'}catch(e){}
+  if(!seeded){for(const o of items.values())ckQ.s.set(o.id,o);await ckFlush();try{localStorage.setItem('clearday.icloudSeeded','1')}catch(e){}}
+  P.syncNow().catch(()=>{});
+ }catch(e){ckReady=false;setCk('error','iCloud sync couldn’t start.')}}
+async function stopCloud(){const P=NP('CloudKitSync');ckReady=false;if(P){try{await P.stop()}catch(e){}}ckState={state:'off',message:''};if(NATIVE)syncText('Saved on this device')}
+if(NATIVE){setInterval(()=>{const P=CK();if(ckReady&&P&&!document.hidden)P.syncNow().catch(()=>{})},60000);
+ const AP=NP('App');if(AP&&AP.addListener)AP.addListener('appStateChange',st=>{const P=CK();if(st&&st.isActive&&ckReady&&P)P.syncNow().catch(()=>{})})}
+
 /* ---------- state ---------- */
 const items=new Map();
 let iconEdit=false,view={t:'today'},openId=null,panel=null,query='',mode='loading',col=null,loaded=false,pendingRender=false,confirmDel=false,qaSection=null,focusBlock=null,focusSub=false;
@@ -422,8 +449,8 @@ const S=()=>({smart:true,cal:true,calAuto:false,drive:false,lastBackup:null,remC
 /* ---------- storage ---------- */
 const wq={};let cur=null;const undo=[];
 function saveLocal(){if(mode!=='local')return;if(NATIVE&&nativeSave())return;try{localStorage.setItem('clearday.data',JSON.stringify([...items.values()]))}catch(e){}}
-function rawPut(o){items.set(o.id,o);if(mode==='db'){wq[o.id]=(wq[o.id]||Promise.resolve()).then(()=>col.doc(o.id).set(clone(o))).catch(e=>toast('Not saved: '+(e&&e.code||'error'),false))}else saveLocal()}
-function rawDel(id){items.delete(id);if(mode==='db'){wq[id]=(wq[id]||Promise.resolve()).then(()=>col.doc(id).delete()).catch(e=>toast('Not saved: '+(e&&e.code||'error'),false))}else saveLocal()}
+function rawPut(o){o={...o,mod:Date.now()};items.set(o.id,o);ckQueue(o);if(mode==='db'){wq[o.id]=(wq[o.id]||Promise.resolve()).then(()=>col.doc(o.id).set(clone(o))).catch(e=>toast('Not saved: '+(e&&e.code||'error'),false))}else saveLocal()}
+function rawDel(id){items.delete(id);ckQueue(null,id);if(mode==='db'){wq[id]=(wq[id]||Promise.resolve()).then(()=>col.doc(id).delete()).catch(e=>toast('Not saved: '+(e&&e.code||'error'),false))}else saveLocal()}
 function track(id){if(cur&&!cur.has(id))cur.set(id,items.has(id)?clone(items.get(id)):null)}
 function put(o){track(o.id);rawPut(o)}
 function del(id){track(id);rawDel(id)}
@@ -472,7 +499,7 @@ async function initStore(){
  }else{
   mode='local';loaded=true;
   if(!(NATIVE&&await nativeLoad())){try{for(const o of JSON.parse(localStorage.getItem('clearday.data')||'[]'))items.set(o.id,o)}catch(e){}}
-  syncText(NATIVE?'Saved on this device':'Saved in this browser only');applyLook();render();reconcileNotifications();
+  syncText(NATIVE?'Saved on this device':'Saved in this browser only');applyLook();render();reconcileNotifications();if(CK())startCloud();
  }
 }
 
@@ -1304,7 +1331,7 @@ const AIP=[
 ];
 const SYNC=[
  {k:'claude',name:'Claude account',status:'now',steps:['Sign in to claude.ai on each device.','Open Clearday. Changes show up on your other devices within seconds.'],dev:'This preview stores one document per item in the artifact database. In the app, replace it with one of the services below behind the same put/delete/subscribe interface.'},
- {k:'icloud',name:'iCloud',status:'app',steps:['Install Clearday on your iPhone, iPad or Mac.','Sign in with your Apple Account: Settings → your name.','Turn on iCloud Drive: Settings → your name → iCloud → iCloud Drive.','On the same iCloud screen, open the list of apps using iCloud and switch on Clearday.','Choose iCloud here. Your to-dos sync privately and Clearday never sees them.'],dev:'CloudKit private database with CKSyncEngine (iOS 17+ / macOS 14+). One record type per item kind, record name = item id. No server to run.'},
+ {k:'icloud',name:'iCloud',status:'app',steps:['Install Clearday on your iPhone, iPad or Mac.','Sign in with your Apple Account: Settings → your name.','Turn on iCloud Drive: Settings → your name → iCloud → iCloud Drive.','On the same iCloud screen, open the list of apps using iCloud and switch on Clearday.','Choose iCloud here. Your to-dos sync privately and Clearday never sees them.'],dev:'Built: plugins/cloudkit-sync wraps CKSyncEngine (iOS 17+ / macOS 14+). Each item is an Item record (json, mod) in the private zone Clearday; newest edit wins. Turn it on with the iCloud, Push Notifications and Background Modes capabilities and CloudKitContainerIdentifier in Info.plist (see README).'},
  {k:'gdrive',name:'Google Drive',status:'backup',steps:['Choose Google Drive and sign in with your Google account.','Allow Clearday to store its own data in your Drive. It only sees its own hidden folder, never your files.','Sync then runs on its own. In this preview, use Back up now and Restore below.'],dev:'Drive API v3, drive.appdata scope, data in appDataFolder; changes.list with a saved page token for incremental sync.'},
  {k:'dropbox',name:'Dropbox',status:'app',steps:['Choose Dropbox and sign in.','Approve access. Clearday creates Apps › Clearday in your Dropbox and only touches that folder.','Keep the app open for the first sync to finish.'],dev:'Dropbox API v2, App folder access, OAuth 2 with PKCE; list_folder/continue with a cursor plus longpoll.'},
  {k:'onedrive',name:'OneDrive',status:'app',steps:['Choose OneDrive and sign in with your Microsoft account.','Approve access. Clearday keeps its data in Apps › Clearday.','Sync runs in the background.'],dev:'Microsoft Graph, Files.ReadWrite.AppFolder scope, special/approot, delta queries.'},
@@ -1316,13 +1343,15 @@ const aiFeatOn=k=>(S().aiFeat||{})[k]!==false;
 const aiOK=()=>!!sample&&S().aiProvider==='claude-web';
 function provHtml(list,kind){
  const s=S(),sel=kind==='ai'?s.aiProvider:s.syncProvider,cfg=(kind==='ai'?s.aiCfg:s.syncCfg)||{};
- return list.map(p=>{const on=p.k===sel;const c=cfg[p.k]||{};return`<div class="prov${on?' on':''}"><button type="button" data-prov="${kind}:${p.k}" aria-pressed="${on}"><span class="dot"></span><b>${esc(p.name)}</b><span class="badge ${p.status}">${BADGE[p.status]}</span></button>${on?`<div class="body"><ol>${p.steps.map(x=>`<li>${esc(x)}</li>`).join('')}</ol>${(p.fields||[]).map(([f,l,ph])=>`<div class="prow"><label for="pf-${p.k}-${f}">${esc(l)}</label><input id="pf-${p.k}-${f}" data-pf="${kind}:${p.k}:${f}" value="${esc(c[f]||'')}" placeholder="${esc(ph)}" autocomplete="off"></div>`).join('')}${p.secret?`<div class="prow"><label>${esc(p.secret)}</label><input type="password" disabled placeholder="Entered in the app, kept in your device’s Keychain"></div>`:''}${p.status==='now'?'':`<p style="margin:8px 0 0">${p.status==='backup'?'Full sync turns on in the app. Your choice is saved so the app can pick it up.':'This connects once Clearday is installed as an app. Your choice and settings are saved so the app can pick them up.'}</p>`}${p.dev?`<details class="dev"><summary>Notes for the app build</summary>${esc(p.dev)}</details>`:''}</div>`:''}</div>`}).join('');
+ const ckLive=kind==='sync'&&NATIVE&&!!NP('CloudKitSync'),android=NATIVE&&CAP.getPlatform&&CAP.getPlatform()==='android';
+ return list.map(p0=>{const p=p0.k==='icloud'&&ckLive?{...p0,status:'now'}:p0;const on=p.k===sel;const c=cfg[p.k]||{};const live=p.k==='icloud'&&ckLive&&on?`<div class="confirm" style="margin:8px 0 0"><span>${esc(ckState.state==='off'?'Not started yet.':ckState.message||ckState.state)}</span><button class="btn sm" type="button" id="ck-now">${ckReady?'Sync now':'Connect'}</button></div>`:p.k==='icloud'&&android&&on?'<p style="margin:8px 0 0">iCloud works on iPhone, iPad and Mac. On Android, choose another service.</p>':'';return`<div class="prov${on?' on':''}"><button type="button" data-prov="${kind}:${p.k}" aria-pressed="${on}"><span class="dot"></span><b>${esc(p.name)}</b><span class="badge ${p.status}">${BADGE[p.status]}</span></button>${on?`<div class="body"><ol>${p.steps.map(x=>`<li>${esc(x)}</li>`).join('')}</ol>${(p.fields||[]).map(([f,l,ph])=>`<div class="prow"><label for="pf-${p.k}-${f}">${esc(l)}</label><input id="pf-${p.k}-${f}" data-pf="${kind}:${p.k}:${f}" value="${esc(c[f]||'')}" placeholder="${esc(ph)}" autocomplete="off"></div>`).join('')}${p.secret?`<div class="prow"><label>${esc(p.secret)}</label><input type="password" disabled placeholder="Entered in the app, kept in your device’s Keychain"></div>`:''}${live}${p.status==='now'?'':`<p style="margin:8px 0 0">${p.status==='backup'?'Full sync turns on in the app. Your choice is saved so the app can pick it up.':'This connects once Clearday is installed as an app. Your choice and settings are saved so the app can pick them up.'}</p>`}${p.dev?`<details class="dev"><summary>Notes for the app build</summary>${esc(p.dev)}</details>`:''}</div>`:''}</div>`}).join('');
 }
 let curTab='look';
 function setTab(k){curTab=k;for(const b of document.querySelectorAll('[data-tab]'))b.setAttribute('aria-selected',b.dataset.tab===k);for(const pn of document.querySelectorAll('[data-pane]'))pn.hidden=pn.dataset.pane!==k}
 $('#dlgbody').addEventListener('click',e=>{
  const tb=e.target.closest('[data-tab]');if(tb){setTab(tb.dataset.tab);return}
- const pv=e.target.closest('[data-prov]');if(pv){const[kind,k]=pv.dataset.prov.split(':');setS(kind==='ai'?{aiProvider:k}:{syncProvider:k});$('#aicfg').innerHTML=provHtml(AIP,'ai');$('#synccfg').innerHTML=provHtml(SYNC,'sync');fillSettings();return}
+ const pv=e.target.closest('[data-prov]');if(pv){const[kind,k]=pv.dataset.prov.split(':');const was=S().syncProvider;setS(kind==='ai'?{aiProvider:k}:{syncProvider:k});if(kind==='sync'&&NATIVE&&was!==k){if(k==='icloud')startCloud();else if(was==='icloud')stopCloud()}$('#aicfg').innerHTML=provHtml(AIP,'ai');$('#synccfg').innerHTML=provHtml(SYNC,'sync');fillSettings();return}
+ if(e.target.id==='ck-now'){const P=CK();if(P&&ckReady){setCk('syncing','Syncing with iCloud…');P.syncNow().then(()=>setCk('idle','Up to date with iCloud.'),er=>setCk('error',(er&&er.message)||'Sync failed'))}else startCloud();return}
  if(e.target.id==='ex-copy'){const data=JSON.stringify({app:'clearday',version:3,exported:new Date().toISOString(),items:[...items.values()]},null,1);navigator.clipboard.writeText(data).then(()=>$('#st-move').textContent='Copied '+tasks().length+' to-dos. Paste it into a file or the app.',()=>$('#st-move').textContent='Copy was blocked here. Use Back up now instead.');return}
  if(e.target.id==='im-open'){$('#im-area').innerHTML='<textarea class="inl" id="im-text" placeholder="Paste Clearday JSON here" style="margin-top:8px" aria-label="Data to import"></textarea><div class="prow" style="margin-top:6px"><button class="btn danger" type="button" id="im-go">Import and replace everything</button></div>';$('#im-text').focus();return}
  if(e.target.id==='im-go'){const o=decodeBackup($('#im-text').value.trim());if(!o){$('#st-move').textContent='That doesn’t look like Clearday data.';return}const list=o.items.filter(x=>x&&typeof x.id==='string'&&['task','project','section'].includes(x.kind));change('Imported '+list.filter(x=>x.kind==='task').length+' to-dos',()=>{for(const x of [...items.values()])if(x.kind!=='settings')del(x.id);for(const x of list)put(clone(x))});$('#im-area').innerHTML='';$('#st-move').textContent='Imported. Undo is available.';return}

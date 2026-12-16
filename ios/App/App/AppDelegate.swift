@@ -3,6 +3,9 @@ import Capacitor
 
 class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // Lets iCloud sync receive silent pushes when another device changes something.
+        // Harmless if the Push Notifications capability isn't added yet.
+        application.registerForRemoteNotifications()
         return true
     }
 
